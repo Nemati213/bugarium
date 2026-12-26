@@ -1,0 +1,13 @@
+{
+  "name": "bugarium",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Локальная проба цифровой экосистемы: программируемые организмы в мире с сохранением материи и энергии",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node run.js",
+    "test": "node --test \"tests/*.test.js\"",
+    "experiment": "node experiment.js"
+  }
+}

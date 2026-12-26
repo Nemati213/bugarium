@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Запись прогона</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --surface: light-dark(#ffffff, #191919);
+    --page: light-dark(#f5f5f3, #111111);
+    --ink: light-dark(#191919, #efefef);
+    --muted: light-dark(#666666, #9c9c9c);
+    --line: light-dark(#e2e2e0, #333333);
+    --series-0: light-dark(#257de0, #338ced);
+    --series-1: light-dark(#f47230, #e76624);
+    --series-2: light-dark(#00b894, #00a888);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: minmax(320px, min(900px, calc(100vh - 110px))) minmax(380px, 1fr); gap: 24px; max-width: 1500px; margin: auto; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } body { padding: 12px; } }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  p { margin: 4px 0 0; color: var(--muted); }
+  section { margin-bottom: 24px; }
+  #world { display: block; width: 100%; aspect-ratio: var(--ratio); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; cursor: crosshair; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+  .controls input { flex: 1 1 140px; min-width: 0; accent-color: var(--ink); }
+  button, select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--muted); }
+  :focus-visible { outline: 2px solid var(--series-0); outline-offset: 2px; }
+  output, td, th { font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: right; padding: 5px 0 5px 6px; border-bottom: 1px solid var(--line); font-weight: 400; }
+  thead th { color: var(--muted); vertical-align: bottom; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  td:first-child { white-space: nowrap; }
+  .key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 8px; vertical-align: middle; }
+  #chart { position: relative; }
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  svg text { fill: var(--muted); font-size: 12px; }
+  svg text.name { fill: var(--ink); }
+  #tip { position: absolute; top: 0; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 13px; white-space: nowrap; }
+  #tip b { font-variant-numeric: tabular-nums; }
+  details { margin-top: 10px; } summary { cursor: pointer; color: var(--muted); }
+  #body { min-height: 3em; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <canvas id="world" aria-label="Карта мира"></canvas>
+    <div class="controls">
+      <button id="play">Пауза</button>
+      <button id="next">Шаг</button>
+      <input id="scrub" type="range" min="0" value="0" aria-label="Момент записи">
+      <select id="speed" aria-label="Скорость">
+        <option value="4">4 тика/с</option><option value="12" selected>12 тиков/с</option><option value="40">40 тиков/с</option>
+      </select>
+      <output id="now"></output>
+    </div>
+  </div>
+  <div>
+    <section>
+      <h1>Запись прогона</h1>
+      <p id="about"></p>
+    </section>
+    <section>
+      <h2>Численность</h2>
+      <div id="chart"><svg id="plot" viewBox="0 0 400 240" role="img" aria-label="Численность видов по тикам"></svg><div id="tip" hidden></div></div>
+      <details><summary>Числа по тикам</summary><table id="numbers"></table></details>
+    </section>
+    <section>
+      <h2>Виды за весь прогон</h2>
+      <table id="species"></table>
+      <p>Последние три столбца — причины смерти. «Без сил»: энергия кончилась в тик, когда её тянули другие. «Без тела»: вытянули материю.</p>
+    </section>
+    <section>
+      <h2>Организм</h2>
+      <p id="body">Наведите на тело на карте. Нажмите, чтобы следить за ним.</p>
+    </section>
+    <section>
+      <h2>Как читать карту</h2>
+      <p>Кольцо показывает тело, круг внутри — запас энергии. Линия идёт от едока к тому, кого он ест. Чем темнее клетка, тем больше в почве энергии.</p>
+    </section>
+  </div>
+</main>
+<script id="data" type="application/json">"__DATA__"</script>
+<script type="module">
+const data = JSON.parse(document.getElementById('data').textContent);
+const { width, height, radiusScale, reach } = data.laws;
+const $ = (id) => document.getElementById(id);
+const make = (tag, text) => Object.assign(document.createElement(tag), text === undefined ? {} : { textContent: text });
+const color = (kind) => `var(--series-${kind % 3})`;
+
+// --- Кадры
+const packed = Uint8Array.from(atob(data.frames), (c) => c.charCodeAt(0));
+const buffer = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+const total = data.starts.at(-1);
+let offset = 0;
+const take = (Type, length) => { const list = new Type(buffer, offset, length); offset += list.byteLength; return list; };
+const id = take(Uint32Array, total);
+const [X, Y, matter, food] = [0, 0, 0, 0].map(() => take(Uint16Array, total));
+const [energy, kind] = [0, 0].map(() => take(Uint8Array, total));
+const ground = take(Uint8Array, buffer.byteLength - offset);
+const last = data.ticks.length - 1;
+
+// --- Карта
+const canvas = $('world');
+const ctx = canvas.getContext('2d');
+document.documentElement.style.setProperty('--ratio', `${width} / ${height}`);
+const soil = new OffscreenCanvas(width, height);
+const soilCtx = soil.getContext('2d');
+let time = 0, playing = true, followed = 0, hovered = 0, pointer = null, shown = [];
+let ink, palette;
+const readTheme = () => {
+  const style = getComputedStyle(document.body);
+  ink = style.color.match(/\d+/g).slice(0, 3).map(Number);
+  const probe = document.body.appendChild(make('i'));
+  palette = data.species.map((_, k) => { probe.style.color = color(k); return getComputedStyle(probe).color; });
+  probe.remove();
+};
+readTheme();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { readTheme(); });
+
+const near = (from, to) => { const d = to - from; return d > 32768 ? d - 65536 : d < -32768 ? d + 65536 : d; };
+
+// Ближайшее тело не дальше 24 пикселей от указателя.
+function pick(point) {
+  const [px, py] = point.map((v) => v * devicePixelRatio);
+  const closest = shown.reduce((a, b) => { const d = Math.hypot(b.x - px, b.y - py); return d < a.d ? { d, b } : a; }, { d: 24 * devicePixelRatio });
+  return closest.b ? id[closest.b.i] : 0;
+}
+
+function draw() {
+  const size = Math.round(canvas.clientWidth * devicePixelRatio);
+  if (canvas.width !== size) { canvas.width = size; canvas.height = Math.round((size * height) / width); }
+  const scale = canvas.width / width;
+  const frame = Math.min(last, Math.floor(time));
+  const part = time - frame;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const image = soilCtx.createImageData(width, height);
+  const from = Math.floor(frame / data.groundEvery) * width * height;
+  for (let c = 0; c < width * height; c++) {
+    image.data.set(ink, c * 4);
+    image.data[c * 4 + 3] = ground[from + c] * 0.28;
+  }
+  soilCtx.putImageData(image, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(soil, 0, 0, canvas.width, canvas.height);
+
+  // Между кадрами положение плавно меняется, все остальные величины точные.
+  const later = new Map();
+  if (frame < last && part) for (let i = data.starts[frame + 1]; i < data.starts[frame + 2]; i++) later.set(id[i], i);
+  const start = data.starts[frame];
+  shown = [];
+  for (let i = start; i < data.starts[frame + 1]; i++) {
+    const j = later.get(id[i]);
+    const x = X[i] + (j === undefined ? 0 : near(X[i], X[j]) * part);
+    const y = Y[i] + (j === undefined ? 0 : near(Y[i], Y[j]) * part);
+    shown.push({ i, x: (x / 65536) * width * scale, y: (y / 65536) * height * scale, r: radiusScale * Math.sqrt(matter[i]) * scale });
+  }
+  ctx.lineWidth = Math.max(1, scale * 0.12);
+  for (const body of shown) {
+    const prey = food[body.i] && shown[food[body.i] - 1];
+    if (!prey || Math.hypot(prey.x - body.x, prey.y - body.y) > (body.r + prey.r + (reach + 1) * scale)) continue;
+    ctx.strokeStyle = palette[kind[body.i]];
+    ctx.beginPath(); ctx.moveTo(body.x, body.y); ctx.lineTo(prey.x, prey.y); ctx.stroke();
+  }
+  for (const { i, x, y, r } of shown) {
+    ctx.strokeStyle = ctx.fillStyle = palette[kind[i]];
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, r * Math.sqrt(energy[i] / 255), 0, 7); ctx.fill();
+  }
+
+  hovered = pointer ? pick(pointer) : 0;
+  const target = shown.find((b) => id[b.i] === (followed || hovered));
+  if (target) {
+    ctx.strokeStyle = `rgb(${ink})`;
+    ctx.beginPath(); ctx.arc(target.x, target.y, target.r + 5 * devicePixelRatio, 0, 7); ctx.stroke();
+    const { i } = target;
+    const prey = food[i] ? start + food[i] - 1 : null;
+    $('body').textContent = `${data.species[kind[i]].name} №${id[i]}: материя ${matter[i]}, энергия ${Math.round((energy[i] / 255) * matter[i] * data.laws.energyPerMatter)} (${Math.round(energy[i] / 2.55)}% запаса)`
+      + (prey === null ? '.' : `, ест: ${data.species[kind[prey]].name} №${id[prey]}.`);
+  } else if (followed) {
+    $('body').textContent = `№${followed} в этот момент нет в мире.`;
+  }
+  $('now').textContent = `тик ${data.ticks[frame]}`;
+  $('scrub').value = frame;
+}
+
+let before = performance.now();
+function loop(at) {
+  if (playing) time += ((at - before) / 1000) * Number($('speed').value);
+  if (time > last) time = 0;
+  before = at;
+  draw();
+  requestAnimationFrame(loop);
+}
+const setPlaying = (value) => { playing = value; $('play').textContent = value ? 'Пауза' : 'Пуск'; };
+$('scrub').max = last;
+$('play').onclick = () => setPlaying(!playing);
+$('next').onclick = () => { setPlaying(false); time = Math.min(last, Math.floor(time) + 1); };
+$('scrub').oninput = (e) => { setPlaying(false); time = Number(e.target.value); };
+canvas.onpointermove = (e) => { pointer = [e.offsetX, e.offsetY]; };
+canvas.onpointerleave = () => { pointer = null; };
+canvas.onclick = (e) => { const found = pick([e.offsetX, e.offsetY]); followed = followed === found ? 0 : found; };
+
+// --- Численность
+const end = data.history.at(-1)[0];
+$('about').textContent = `Сид ${data.seed}, всего ${end} тиков. Записаны тики ${data.ticks[0]}–${data.ticks[last]}, запись идёт по кругу.`;
+const svg = $('plot');
+const NS = 'http://www.w3.org/2000/svg';
+const add = (tag, attributes, text) => {
+  const node = document.createElementNS(NS, tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (text !== undefined) node.textContent = text;
+  return svg.appendChild(node);
+};
+const box = { left: 38, right: 318, top: 10, bottom: 212 };
+const peak = Math.max(1, ...data.history.flatMap((row) => row.slice(1)));
+const step = [1, 2, 5].flatMap((n) => [1, 10, 100, 1000, 10000].map((m) => n * m)).sort((a, b) => a - b).find((n) => peak / n <= 4) ?? peak;
+const top = Math.ceil(peak / step) * step;
+const px = (tick) => box.left + (tick / Math.max(1, end)) * (box.right - box.left);
+const py = (count) => box.bottom - (count / top) * (box.bottom - box.top);
+for (let n = 0; n <= top; n += step) {
+  add('line', { x1: box.left, x2: box.right, y1: py(n), y2: py(n), stroke: 'var(--line)' });
+  add('text', { x: box.left - 8, y: py(n) + 4, 'text-anchor': 'end' }, n);
+}
+for (const share of [0, 0.5, 1]) add('text', { x: px(end * share), y: box.bottom + 20, 'text-anchor': 'middle' }, `${Math.round(end * share)}${share === 1 ? ' тик' : ''}`);
+const labels = data.species.map(({ name }, k) => ({ name, y: py(data.history.at(-1)[k + 1]) + 4 })).sort((a, b) => a.y - b.y);
+labels.forEach((label, i) => { if (i) label.y = Math.max(label.y, labels[i - 1].y + 15); });
+for (let i = labels.length - 1, floor = box.bottom + 4; i >= 0; i--, floor -= 15) labels[i].y = Math.min(labels[i].y, floor);
+labels.forEach(({ name, y }) => add('text', { x: box.right + 8, y, class: 'name' }, name));
+data.species.forEach((_, k) => add('polyline', {
+  points: data.history.map((row) => `${px(row[0]).toFixed(1)},${py(row[k + 1]).toFixed(1)}`).join(' '),
+  fill: 'none', stroke: color(k), 'stroke-width': 2, 'stroke-linejoin': 'round',
+}));
+const cross = add('line', { y1: box.top, y2: box.bottom, stroke: 'var(--muted)', visibility: 'hidden' });
+const tip = $('tip');
+svg.onpointermove = (e) => {
+  const place = svg.getBoundingClientRect();
+  const tick = (((e.clientX - place.left) / place.width) * 400 - box.left) / (box.right - box.left) * end;
+  const row = data.history.reduce((a, b) => (Math.abs(b[0] - tick) < Math.abs(a[0] - tick) ? b : a));
+  cross.setAttribute('x1', px(row[0])); cross.setAttribute('x2', px(row[0])); cross.setAttribute('visibility', 'visible');
+  tip.replaceChildren(make('div', `тик ${row[0]}`), ...data.species.map(({ name }, k) => {
+    const line = make('div');
+    const key = make('span'); key.className = 'key'; key.style.background = color(k);
+    line.append(key, make('b', row[k + 1]), ` ${name}`);
+    return line;
+  }));
+  tip.hidden = false;
+  const x = (px(row[0]) / 400) * place.width;
+  tip.style.left = `${x + 12 + tip.offsetWidth > place.width ? x - 12 - tip.offsetWidth : x + 12}px`;
+};
+svg.onpointerleave = () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); };
+
+const fill = (table, head, rows) => {
+  const header = make('tr'); header.append(...head.map((text) => make('th', text)));
+  const thead = make('thead'); thead.append(header);
+  const tbody = make('tbody');
+  for (const cells of rows) { const tr = make('tr'); tr.append(...cells.map((c) => { const td = make('td'); td.append(...[c].flat()); return td; })); tbody.append(tr); }
+  table.append(thead, tbody);
+};
+fill($('species'), ['Вид', 'Живы', 'Потомки', 'Голод', 'Без сил', 'Без тела'], data.species.map((s, k) => {
+  const key = make('span'); key.className = 'key'; key.style.background = color(k);
+  return [[key, s.name], data.history.at(-1)[k + 1], s.births, s.deaths.starved, s.deaths.drained, s.deaths.torn].map((c) => (typeof c === 'number' ? String(c) : c));
+}));
+const every = Math.max(1, Math.floor(data.history.length / 20));
+fill($('numbers'), ['Тик', ...data.species.map((s) => s.name)], data.history.filter((_, i) => i % every === 0 || i === data.history.length - 1).map((row) => row.map(String)));
+
+requestAnimationFrame((at) => { before = at; loop(at); });
+</script>
+</body>
+</html>
